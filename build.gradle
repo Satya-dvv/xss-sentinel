@@ -4,11 +4,15 @@ plugins {
 }
 
 group = 'com.xsssentinel'
-version = '1.0.0'
+version = '1.2.0'
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
 }
 
 repositories {
@@ -19,12 +23,12 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'net.portswigger.burp.extensions:montoya-api:2023.12.1'
+    compileOnly 'net.portswigger.burp.extensions:montoya-api:2025.8'
 }
 
 shadowJar {
     archiveBaseName.set('xss-sentinel')
-    archiveVersion.set('1.0.0')
+    archiveVersion.set('1.2.0')
     archiveClassifier.set('')
 }
 
@@ -32,7 +36,7 @@ jar {
     manifest {
         attributes(
                 'Implementation-Title': 'XSS-Sentinel',
-                'Implementation-Version': '1.0.0'
+                'Implementation-Version': '1.2.0'
         )
     }
 }

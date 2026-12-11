@@ -6,7 +6,7 @@
 
     <groupId>com.xsssentinel</groupId>
     <artifactId>xss-sentinel</artifactId>
-    <version>1.0.0</version>
+    <version>1.2.0</version>
     <packaging>jar</packaging>
 
     <name>XSS-Sentinel</name>
@@ -22,7 +22,7 @@
         <dependency>
             <groupId>net.portswigger.burp.extensions</groupId>
             <artifactId>montoya-api</artifactId>
-            <version>2023.12.1</version>
+            <version>2025.8</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>
