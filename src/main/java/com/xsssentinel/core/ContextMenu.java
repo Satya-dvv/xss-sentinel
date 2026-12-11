@@ -13,6 +13,11 @@ import java.awt.Component;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Right-click menu. Action listeners run on the Event Dispatch Thread, so
+ * they only hand work to SentinelScanner (which runs it on its background
+ * thread) and never make network calls themselves.
+ */
 public class ContextMenu implements ContextMenuItemsProvider {
 
     private final MontoyaApi api;
@@ -30,131 +35,104 @@ public class ContextMenu implements ContextMenuItemsProvider {
     public List<Component> provideMenuItems(ContextMenuEvent event) {
         List<Component> menuItems = new ArrayList<>();
 
-        // Only show in relevant tools
-        if (!event.isFromTool(ToolType.PROXY,
-                ToolType.TARGET,
-                ToolType.REPEATER,
-                ToolType.LOGGER)) {
+        if (!event.isFromTool(ToolType.PROXY, ToolType.TARGET,
+                ToolType.REPEATER, ToolType.LOGGER)) {
             return menuItems;
         }
 
-        // Get selected requests
-        List<HttpRequestResponse> requests =
-                event.selectedRequestResponses();
-
+        List<HttpRequest> requests = new ArrayList<>();
+        for (HttpRequestResponse rr : event.selectedRequestResponses()) {
+            if (rr.request() != null) requests.add(rr.request());
+        }
+        if (requests.isEmpty()) {
+            event.messageEditorRequestResponse().ifPresent(
+                    e -> requests.add(e.requestResponse().request()));
+        }
         if (requests.isEmpty()) {
             return menuItems;
         }
 
-        // Main scan menu item
         JMenuItem scanItem = new JMenuItem(
-                "XSS-Sentinel — Scan this request");
-        scanItem.setIcon(null);
-        scanItem.addActionListener(e -> {
-            for (HttpRequestResponse reqRes : requests) {
-                scanSingleRequest(reqRes);
-            }
-        });
+                "XSS-Sentinel — Scan this request's parameters");
+        scanItem.addActionListener(e -> startRequestScan(requests));
 
-        // Scan all parameters menu item
-        JMenuItem scanAllItem = new JMenuItem(
-                "XSS-Sentinel — Scan all parameters");
-        scanAllItem.addActionListener(e -> {
-            for (HttpRequestResponse reqRes : requests) {
-                scanAllParameters(reqRes);
-            }
-        });
-
-        // Separator
-        JSeparator separator = new JSeparator();
+        JMenuItem crawlItem = new JMenuItem(
+                "XSS-Sentinel — Crawl and scan from this URL");
+        crawlItem.addActionListener(e -> startCrawl(requests.get(0)));
 
         menuItems.add(scanItem);
-        menuItems.add(scanAllItem);
-        menuItems.add(separator);
-
+        menuItems.add(crawlItem);
         return menuItems;
     }
 
-    private void scanSingleRequest(HttpRequestResponse reqRes) {
+    private void startRequestScan(List<HttpRequest> requests) {
+        if (scanner.isScanning()) {
+            showInfo("<html><b>A scan is already running.</b><br>"
+                    + "Wait for it to finish, or pause it in the "
+                    + "XSS-Sentinel tab.</html>");
+            return;
+        }
+        scanner.scanRequests(new ArrayList<>(requests));
+        showInfo("<html><b>XSS-Sentinel scan started</b><br><br>"
+                + "Testing the URL and body parameters of "
+                + requests.size() + " request(s).<br>"
+                + "Headers and cookies from the original request are kept."
+                + "<br><br>Results appear in the <b>XSS-Sentinel</b> tab."
+                + "</html>");
+    }
+
+    private void startCrawl(HttpRequest request) {
+        if (scanner.isScanning()) {
+            showInfo("<html><b>A scan is already running.</b><br>"
+                    + "Wait for it to finish, or pause it in the "
+                    + "XSS-Sentinel tab.</html>");
+            return;
+        }
+
+        // Use whatever credentials are configured in the Scanner tab
+        SentinelPanel.LoginCredentials creds =
+                panel.getConfiguredCredentials();
+        String url = request.url();
+        String authLine = creds.hasCredentials()
+                ? "Authenticated as <b>" + escape(creds.username)
+                  + "</b> (credentials from the Scanner tab)"
+                : "<b>Unauthenticated</b> — fill in the Auth Scan fields "
+                  + "in the XSS-Sentinel tab to crawl as a logged-in user";
+
+        int choice = JOptionPane.showConfirmDialog(parent(),
+                "<html><b>Crawl and scan from this URL?</b><br><br>"
+                        + escape(shortenUrl(url)) + "<br><br>"
+                        + authLine + "</html>",
+                "XSS-Sentinel",
+                JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.QUESTION_MESSAGE);
+        if (choice != JOptionPane.OK_OPTION) return;
+
+        scanner.crawlAndScan(url, creds);
+    }
+
+    private void showInfo(String html) {
+        JOptionPane.showMessageDialog(parent(), html, "XSS-Sentinel",
+                JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    /** Anchor dialogs to Burp's main window (correct monitor). */
+    private Component parent() {
         try {
-            HttpRequest request = reqRes.request();
-            String url = request.url();
-            String method = request.method();
-            String body = request.bodyToString();
-            String contentType = "";
-
-            try {
-                contentType = request.headerValue("Content-Type");
-                if (contentType == null) contentType = "";
-            } catch (Exception ex) {
-                contentType = "";
-            }
-
-            String queryString = getQueryString(url);
-
-            // Feed into crawler
-            scanner.getCrawler().processRequest(
-                    url, method, queryString, body, contentType);
-
-            panel.setStatus("Request added — click Quick Scan to test");
-
-            // Show notification
-            SwingUtilities.invokeLater(() -> {
-                JOptionPane.showMessageDialog(null,
-                        "<html><b>Request added to XSS-Sentinel!</b><br><br>"
-                                + "URL: " + shortenUrl(url) + "<br>"
-                                + "Method: " + method + "<br><br>"
-                                + "Go to the <b>XSS-Sentinel</b> tab<br>"
-                                + "and click <b>Quick Scan</b> to test.</html>",
-                        "XSS-Sentinel",
-                        JOptionPane.INFORMATION_MESSAGE);
-            });
-
+            return api.userInterface().swingUtils().suiteFrame();
         } catch (Exception e) {
-            api.logging().logToError(
-                    "Context menu error: " + e.getMessage());
+            return null;
         }
     }
 
-    private void scanAllParameters(HttpRequestResponse reqRes) {
-        try {
-            HttpRequest request = reqRes.request();
-            String url = request.url();
-
-            panel.setStatus("Scanning: " + shortenUrl(url));
-
-            // Trigger full scan on this URL
-            new Thread(() -> {
-                scanner.crawlAndScan(url,
-                        new SentinelPanel.LoginCredentials(
-                                "", "", "", "", ""));
-            }).start();
-
-            SwingUtilities.invokeLater(() -> {
-                JOptionPane.showMessageDialog(null,
-                        "<html><b>XSS-Sentinel scan started!</b><br><br>"
-                                + "Scanning: " + shortenUrl(url) + "<br><br>"
-                                + "Go to the <b>XSS-Sentinel</b> tab<br>"
-                                + "to see results in real time.</html>",
-                        "XSS-Sentinel",
-                        JOptionPane.INFORMATION_MESSAGE);
-            });
-
-        } catch (Exception e) {
-            api.logging().logToError(
-                    "Context menu scan error: " + e.getMessage());
-        }
-    }
-
-    private String getQueryString(String url) {
-        int index = url.indexOf("?");
-        if (index == -1) return "";
-        return url.substring(index + 1);
+    private static String escape(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;");
     }
 
     private String shortenUrl(String url) {
         if (url == null) return "";
-        if (url.length() > 50) return url.substring(0, 50) + "...";
-        return url;
+        return url.length() > 60 ? url.substring(0, 60) + "..." : url;
     }
 }
