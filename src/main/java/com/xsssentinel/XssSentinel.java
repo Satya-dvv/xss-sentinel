@@ -2,14 +2,16 @@ package com.xsssentinel;
 
 import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
+import burp.api.montoya.core.ToolType;
+import burp.api.montoya.scanner.scancheck.ScanCheckType;
 import burp.api.montoya.http.handler.HttpHandler;
 import burp.api.montoya.http.handler.HttpRequestToBeSent;
 import burp.api.montoya.http.handler.HttpResponseReceived;
 import burp.api.montoya.http.handler.RequestToBeSentAction;
 import burp.api.montoya.http.handler.ResponseReceivedAction;
-import burp.api.montoya.http.message.HttpRequestResponse;
 import com.xsssentinel.core.ContextMenu;
 import com.xsssentinel.core.SentinelScanner;
+import com.xsssentinel.core.XssActiveScanCheck;
 import com.xsssentinel.payloads.PayloadManager;
 import com.xsssentinel.ui.PayloadManagerPanel;
 import com.xsssentinel.ui.SentinelPanel;
@@ -18,8 +20,10 @@ import javax.swing.*;
 
 public class XssSentinel implements BurpExtension {
 
-    private static final String EXTENSION_NAME = "XSS-Sentinel";
-    private static final String VERSION = "1.1.1";
+    private static final String TAB_NAME = "XSS-Sentinel";
+    private static final String EXTENSION_NAME =
+            "XSS-Sentinel - Active XSS Vulnerability Scanner";
+    private static final String VERSION = "1.2.0";
 
     private SentinelScanner scanner;
     private SentinelPanel panel;
@@ -27,11 +31,11 @@ public class XssSentinel implements BurpExtension {
     @Override
     public void initialize(MontoyaApi api) {
 
-        api.extension().setName(EXTENSION_NAME + " v" + VERSION);
+        api.extension().setName(EXTENSION_NAME);
 
         api.logging().logToOutput("==============================================");
         api.logging().logToOutput(" XSS-Sentinel v" + VERSION + " loaded");
-        api.logging().logToOutput(" Intelligent XSS Scanner for Burp Suite");
+        api.logging().logToOutput(" Active XSS vulnerability scanner for Burp Suite Professional");
         api.logging().logToOutput("==============================================");
 
         // Initialize shared PayloadManager
@@ -64,9 +68,15 @@ public class XssSentinel implements BurpExtension {
             scanner.crawlAndScan(targetUrl, creds);
         });
 
-        // Connect pause/resume
-        panel.setPauseCallback(() -> panel.setPaused(true));
-        panel.setResumeCallback(() -> panel.setPaused(false));
+        // Connect pause/resume (Semaphore-based, owned by the scanner)
+        panel.setPauseCallback(scanner::pause);
+        panel.setResumeCallback(scanner::resume);
+
+        // Register detection with Burp Scanner so findings are scheduled,
+        // de-duplicated and reported as native Burp issues
+        api.scanner().registerActiveScanCheck(
+                new XssActiveScanCheck(api, payloadManager),
+                ScanCheckType.PER_INSERTION_POINT);
 
         // Create tabbed panel
         JTabbedPane tabbedPane = new JTabbedPane();
@@ -81,22 +91,23 @@ public class XssSentinel implements BurpExtension {
                 payloadManagerPanel.getPanel());
 
         // Register combined UI tab
-        api.userInterface().registerSuiteTab(
-                EXTENSION_NAME, tabbedPane);
+        api.userInterface().registerSuiteTab(TAB_NAME, tabbedPane);
 
         // Register right-click context menu
         api.userInterface().registerContextMenuItemsProvider(
                 new ContextMenu(api, scanner, panel));
 
-        // Passive proxy monitoring
+        // Passive parameter collection from Proxy traffic only (ignores
+        // Scanner/Repeater/extension traffic, including our own payloads)
         api.http().registerHttpHandler(new HttpHandler() {
             @Override
             public RequestToBeSentAction handleHttpRequestToBeSent(
                     HttpRequestToBeSent requestToBeSent) {
                 try {
-                    HttpRequestResponse dummy = HttpRequestResponse
-                            .httpRequestResponse(requestToBeSent, null);
-                    scanner.processProxyRequest(dummy);
+                    if (requestToBeSent.toolSource()
+                            .isFromTool(ToolType.PROXY)) {
+                        scanner.processProxyRequest(requestToBeSent);
+                    }
                 } catch (Exception e) {
                     api.logging().logToError(
                             "Handler error: " + e.getMessage());
@@ -111,8 +122,11 @@ public class XssSentinel implements BurpExtension {
             }
         });
 
-        api.extension().registerUnloadingHandler(() ->
-                api.logging().logToOutput("XSS-Sentinel unloaded"));
+        // Stop any running scan thread before the API goes away
+        api.extension().registerUnloadingHandler(() -> {
+            scanner.shutdown();
+            api.logging().logToOutput("XSS-Sentinel unloaded");
+        });
 
         panel.setStatus(
                 "Ready - Paste URL with params for Quick Test, "
