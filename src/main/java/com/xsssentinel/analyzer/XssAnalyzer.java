@@ -53,72 +53,33 @@ public class XssAnalyzer {
                     VulnerabilityType.UNKNOWN);
         }
 
-        // Step 1 — Check if our unique marker is reflected
-        // This is the ONLY reliable confirmation of XSS
-        if (responseBody.contains(PayloadManager.MARKER)) {
-
-            // Step 2 — Verify it's actually unescaped HTML
-            // Not just the word reflected but actual dangerous tags
-            boolean hasUnescapedTag = false;
-            String evidence = "";
-
-            // Check for unescaped script tag
-            if (responseBody.contains("<script")
-                    && responseBody.contains(PayloadManager.MARKER)) {
-                hasUnescapedTag = true;
-                evidence = extractEvidence(responseBody, "<script");
-            }
-
-            // Check for unescaped img tag with onerror
-            if (!hasUnescapedTag
-                    && responseBody.contains("<img")
-                    && responseBody.contains("onerror")
-                    && responseBody.contains(PayloadManager.MARKER)) {
-                hasUnescapedTag = true;
-                evidence = extractEvidence(responseBody, "onerror");
-            }
-
-            // Check for unescaped svg tag
-            if (!hasUnescapedTag
-                    && responseBody.contains("<svg")
-                    && responseBody.contains(PayloadManager.MARKER)) {
-                hasUnescapedTag = true;
-                evidence = extractEvidence(responseBody, "<svg");
-            }
-
-            // Check for unescaped event handler
-            if (!hasUnescapedTag
-                    && (responseBody.contains("onload=")
-                    || responseBody.contains("onfocus=")
-                    || responseBody.contains("ontoggle="))
-                    && responseBody.contains(PayloadManager.MARKER)) {
-                hasUnescapedTag = true;
-                evidence = extractEvidence(responseBody,
-                        PayloadManager.MARKER);
-            }
-
-            // Check for unescaped details/input/select tags
-            if (!hasUnescapedTag
-                    && (responseBody.contains("<details")
-                    || responseBody.contains("<input")
-                    || responseBody.contains("<select"))
-                    && responseBody.contains(PayloadManager.MARKER)) {
-                hasUnescapedTag = true;
-                evidence = extractEvidence(responseBody,
-                        PayloadManager.MARKER);
-            }
-
-            if (hasUnescapedTag) {
-                VulnerabilityType type = determineType(payload);
-                return new AnalysisResult(true, payload,
-                        evidence, parameter, type);
-            }
+        // The payload must come back byte-for-byte. If the application
+        // HTML-encodes or strips any of the dangerous characters the
+        // exact string will not be present, so this rejects encoded
+        // reflections (the main source of false positives in <= 1.1.1).
+        int idx = indexOfPayload(responseBody, payload);
+        if (idx >= 0) {
+            String evidence = extractEvidence(responseBody, idx,
+                    payload.length());
+            return new AnalysisResult(true, payload, evidence,
+                    parameter, determineType(payload));
         }
 
         // Not vulnerable
         return new AnalysisResult(false, payload,
                 "No XSS reflection detected", parameter,
                 VulnerabilityType.UNKNOWN);
+    }
+
+    /**
+     * Returns the offset of the payload in the response, or -1.
+     * Used by the active scan check to place response markers.
+     */
+    public static int indexOfPayload(String responseBody, String payload) {
+        if (responseBody == null || payload == null || payload.isEmpty()) {
+            return -1;
+        }
+        return responseBody.indexOf(payload);
     }
 
     private VulnerabilityType determineType(String payload) {
@@ -142,13 +103,10 @@ public class XssAnalyzer {
         return VulnerabilityType.REFLECTED;
     }
 
-    private String extractEvidence(String responseBody, String marker) {
-        int index = responseBody.toLowerCase()
-                .indexOf(marker.toLowerCase());
-        if (index == -1) return "N/A";
+    private String extractEvidence(String responseBody, int index,
+                                   int length) {
         int start = Math.max(0, index - 40);
-        int end = Math.min(responseBody.length(),
-                index + marker.length() + 40);
+        int end = Math.min(responseBody.length(), index + length + 40);
         return "..." + responseBody.substring(start, end) + "...";
     }
 
