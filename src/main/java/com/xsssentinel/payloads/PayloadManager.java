@@ -46,8 +46,9 @@ public class PayloadManager {
     );
 
     // User custom payloads
+    // Read by scan threads, written from the UI — must be thread-safe
     private final List<String> customPayloads =
-            new java.util.ArrayList<>();
+            new java.util.concurrent.CopyOnWriteArrayList<>();
 
     public List<String> getBasicPayloads() {
         return BASIC_PAYLOADS;
@@ -84,6 +85,16 @@ public class PayloadManager {
         if (payload != null && !payload.trim().isEmpty()) {
             customPayloads.add(payload.trim());
         }
+    }
+
+    public void addCustomPayloads(List<String> payloads) {
+        List<String> cleaned = new java.util.ArrayList<>();
+        for (String p : payloads) {
+            if (p != null && !p.trim().isEmpty()) {
+                cleaned.add(p.trim());
+            }
+        }
+        customPayloads.addAll(cleaned);
     }
 
     public void removeCustomPayload(String payload) {
