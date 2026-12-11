@@ -345,30 +345,46 @@ public class PayloadManagerPanel {
         int result = fileChooser.showOpenDialog(mainPanel);
         if (result != JFileChooser.APPROVE_OPTION) return;
 
-        File file = fileChooser.getSelectedFile();
-        int count = 0;
+        final File file = fileChooser.getSelectedFile();
 
-        try (BufferedReader reader = new BufferedReader(
-                new FileReader(file))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                line = line.trim();
-                if (!line.isEmpty() && !line.startsWith("#")) {
-                    payloadManager.addCustomPayload(line);
-                    customModel.addElement(line);
-                    count++;
+        // Read the file on a worker thread so a large wordlist doesn't
+        // freeze Burp; update the list model back on the EDT in done().
+        new SwingWorker<List<String>, Void>() {
+            @Override
+            protected List<String> doInBackground() throws Exception {
+                List<String> lines = new java.util.ArrayList<>();
+                try (BufferedReader reader = new BufferedReader(
+                        new FileReader(file))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        line = line.trim();
+                        if (!line.isEmpty() && !line.startsWith("#")) {
+                            lines.add(line);
+                        }
+                    }
+                }
+                payloadManager.addCustomPayloads(lines);
+                return lines;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    List<String> lines = get();
+                    for (String l : lines) customModel.addElement(l);
+                    updateCounts();
+                    JOptionPane.showMessageDialog(mainPanel,
+                            lines.size() + " payloads imported successfully!",
+                            "Import Complete",
+                            JOptionPane.INFORMATION_MESSAGE);
+                } catch (Exception e) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    JOptionPane.showMessageDialog(mainPanel,
+                            "Error importing file: " + cause.getMessage(),
+                            "Import Error", JOptionPane.ERROR_MESSAGE);
                 }
             }
-            updateCounts();
-            JOptionPane.showMessageDialog(mainPanel,
-                    count + " payloads imported successfully!",
-                    "Import Complete",
-                    JOptionPane.INFORMATION_MESSAGE);
-        } catch (Exception e) {
-            JOptionPane.showMessageDialog(mainPanel,
-                    "Error importing file: " + e.getMessage(),
-                    "Import Error", JOptionPane.ERROR_MESSAGE);
-        }
+        }.execute();
     }
 
     private void exportPayloads() {
@@ -387,25 +403,45 @@ public class PayloadManagerPanel {
         int result = fileChooser.showSaveDialog(mainPanel);
         if (result != JFileChooser.APPROVE_OPTION) return;
 
-        File file = fileChooser.getSelectedFile();
+        final File file = fileChooser.getSelectedFile();
 
-        try (PrintWriter writer = new PrintWriter(
-                new FileWriter(file))) {
-            writer.println("# XSS-Sentinel Custom Payloads");
-            writer.println("# Exported on: " + new java.util.Date());
-            writer.println();
-            for (int i = 0; i < customModel.size(); i++) {
-                writer.println(customModel.getElementAt(i));
-            }
-            JOptionPane.showMessageDialog(mainPanel,
-                    "Payloads exported to: " + file.getName(),
-                    "Export Complete",
-                    JOptionPane.INFORMATION_MESSAGE);
-        } catch (Exception e) {
-            JOptionPane.showMessageDialog(mainPanel,
-                    "Error exporting: " + e.getMessage(),
-                    "Export Error", JOptionPane.ERROR_MESSAGE);
+        // Snapshot the model on the EDT, write the file on a worker thread
+        final List<String> snapshot = new java.util.ArrayList<>();
+        for (int i = 0; i < customModel.size(); i++) {
+            snapshot.add(customModel.getElementAt(i));
         }
+
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() throws Exception {
+                try (PrintWriter writer = new PrintWriter(
+                        new FileWriter(file))) {
+                    writer.println("# XSS-Sentinel Custom Payloads");
+                    writer.println("# Exported on: " + new java.util.Date());
+                    writer.println();
+                    for (String p : snapshot) {
+                        writer.println(p);
+                    }
+                }
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    get();
+                    JOptionPane.showMessageDialog(mainPanel,
+                            "Payloads exported to: " + file.getName(),
+                            "Export Complete",
+                            JOptionPane.INFORMATION_MESSAGE);
+                } catch (Exception e) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    JOptionPane.showMessageDialog(mainPanel,
+                            "Error exporting: " + cause.getMessage(),
+                            "Export Error", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
     }
 
     private void copyToClipboard(String text) {

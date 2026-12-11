@@ -254,11 +254,8 @@ public class SentinelPanel {
                 return;
             }
             authPanel.setVisible(false);
-            paused = false;
-            pauseButton.setText("Pause");
-            pauseButton.setBackground(new Color(150, 100, 0));
+            resetPauseButton();
             mainPanel.revalidate();
-            resultData.clear();
             if (quickTestCallback != null) {
                 quickTestCallback.run();
             }
@@ -269,11 +266,8 @@ public class SentinelPanel {
             String url = urlField.getText().trim();
             if (!validateUrl(url)) return;
             authPanel.setVisible(false);
-            paused = false;
-            pauseButton.setText("Pause");
-            pauseButton.setBackground(new Color(150, 100, 0));
+            resetPauseButton();
             mainPanel.revalidate();
-            resultData.clear();
             if (crawlCallback != null) {
                 crawlCallback.accept(url,
                         new LoginCredentials("", "", "", "", ""));
@@ -304,26 +298,22 @@ public class SentinelPanel {
                         JOptionPane.WARNING_MESSAGE);
                 return;
             }
-            paused = false;
-            pauseButton.setText("Pause");
-            pauseButton.setBackground(new Color(150, 100, 0));
-            resultData.clear();
+            resetPauseButton();
             if (crawlCallback != null) {
                 crawlCallback.accept(url, creds);
             }
         });
 
-        // Pause action
+        // Pause action — the scanner owns the pause state
         pauseButton.addActionListener(e -> {
-            if (pauseButton.getText().equals("Pause")) {
+            if (!paused) {
                 paused = true;
+                if (pauseCallback != null) pauseCallback.run();
                 pauseButton.setText("Resume");
                 pauseButton.setBackground(new Color(0, 120, 0));
                 setStatus("Scan paused - click Resume to continue");
             } else {
-                paused = false;
-                pauseButton.setText("Pause");
-                pauseButton.setBackground(new Color(150, 100, 0));
+                resetPauseButton();
                 setStatus("Scan resumed...");
             }
         });
@@ -369,65 +359,24 @@ public class SentinelPanel {
 
         // XSS Type renderer
         resultsTable.getColumnModel().getColumn(4)
-                .setCellRenderer((table, value, isSelected,
-                                  hasFocus, row, column) -> {
-                    JLabel label = new JLabel(
-                            value != null ? value.toString() : "");
-                    label.setOpaque(true);
-                    label.setHorizontalAlignment(SwingConstants.CENTER);
-                    label.setFont(new Font("SansSerif", Font.BOLD, 11));
-                    String val = value != null ? value.toString() : "";
+                .setCellRenderer(new BadgeRenderer(val -> {
                     switch (val) {
-                        case "Reflected XSS":
-                            label.setBackground(new Color(220, 80, 0));
-                            label.setForeground(Color.WHITE);
-                            break;
-                        case "Stored XSS":
-                            label.setBackground(new Color(150, 0, 0));
-                            label.setForeground(Color.WHITE);
-                            break;
-                        case "DOM-Based XSS":
-                            label.setBackground(new Color(0, 100, 180));
-                            label.setForeground(Color.WHITE);
-                            break;
-                        default:
-                            label.setBackground(new Color(220, 80, 0));
-                            label.setForeground(Color.WHITE);
-                            break;
+                        case "Stored XSS":    return new Color(150, 0, 0);
+                        case "DOM-Based XSS": return new Color(0, 100, 180);
+                        default:              return new Color(220, 80, 0);
                     }
-                    return label;
-                });
+                }));
 
         // Severity renderer
         resultsTable.getColumnModel().getColumn(5)
-                .setCellRenderer((table, value, isSelected,
-                                  hasFocus, row, column) -> {
-                    JLabel label = new JLabel(
-                            value != null ? value.toString() : "");
-                    label.setOpaque(true);
-                    label.setHorizontalAlignment(SwingConstants.CENTER);
-                    label.setFont(new Font("SansSerif", Font.BOLD, 11));
-                    String sev = value != null ? value.toString() : "";
+                .setCellRenderer(new BadgeRenderer(sev -> {
                     switch (sev) {
-                        case "Critical":
-                            label.setBackground(new Color(180, 0, 0));
-                            label.setForeground(Color.WHITE);
-                            break;
-                        case "High":
-                            label.setBackground(new Color(220, 80, 0));
-                            label.setForeground(Color.WHITE);
-                            break;
-                        case "Medium":
-                            label.setBackground(new Color(200, 140, 0));
-                            label.setForeground(Color.WHITE);
-                            break;
-                        default:
-                            label.setBackground(new Color(80, 80, 180));
-                            label.setForeground(Color.WHITE);
-                            break;
+                        case "Critical": return new Color(180, 0, 0);
+                        case "High":     return new Color(220, 80, 0);
+                        case "Medium":   return new Color(200, 140, 0);
+                        default:         return new Color(80, 80, 180);
                     }
-                    return label;
-                });
+                }));
 
         // Actions renderer
         resultsTable.getColumnModel().getColumn(6)
@@ -490,54 +439,78 @@ public class SentinelPanel {
         mainPanel.add(statusPanel, BorderLayout.SOUTH);
     }
 
+    /**
+     * Renders the three action buttons. The panel and buttons are created
+     * once and reused for every cell; only the background changes.
+     */
     private static class ActionButtonRenderer
             implements TableCellRenderer {
+        private final JPanel p =
+                new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
+
+        ActionButtonRenderer() {
+            p.add(makeButton("Send to Repeater", new Color(0, 102, 204), 115));
+            p.add(makeButton("Copy URL", new Color(0, 153, 76), 75));
+            p.add(makeButton("Remediation", new Color(120, 0, 120), 90));
+        }
+
+        private static JButton makeButton(String text, Color bg, int width) {
+            JButton b = new JButton(text);
+            b.setFont(new Font("SansSerif", Font.PLAIN, 10));
+            b.setBackground(bg);
+            b.setForeground(Color.WHITE);
+            b.setOpaque(true);
+            b.setBorderPainted(false);
+            b.setPreferredSize(new Dimension(width, 22));
+            return b;
+        }
+
         public Component getTableCellRendererComponent(
                 JTable table, Object value, boolean isSelected,
                 boolean hasFocus, int row, int column) {
-            JPanel p = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
             p.setBackground(isSelected
                     ? table.getSelectionBackground() : Color.WHITE);
-
-            JButton r = new JButton("Send to Repeater");
-            r.setFont(new Font("SansSerif", Font.PLAIN, 10));
-            r.setBackground(new Color(0, 102, 204));
-            r.setForeground(Color.WHITE);
-            r.setOpaque(true);
-            r.setBorderPainted(false);
-            r.setPreferredSize(new Dimension(115, 22));
-
-            JButton v = new JButton("Copy URL");
-            v.setFont(new Font("SansSerif", Font.PLAIN, 10));
-            v.setBackground(new Color(0, 153, 76));
-            v.setForeground(Color.WHITE);
-            v.setOpaque(true);
-            v.setBorderPainted(false);
-            v.setPreferredSize(new Dimension(75, 22));
-
-            JButton m = new JButton("Remediation");
-            m.setFont(new Font("SansSerif", Font.PLAIN, 10));
-            m.setBackground(new Color(120, 0, 120));
-            m.setForeground(Color.WHITE);
-            m.setOpaque(true);
-            m.setBorderPainted(false);
-            m.setPreferredSize(new Dimension(90, 22));
-
-            p.add(r);
-            p.add(v);
-            p.add(m);
             return p;
+        }
+    }
+
+    /** Coloured badge renderer; one reusable JLabel per column. */
+    private static class BadgeRenderer implements TableCellRenderer {
+        private final JLabel label = new JLabel();
+        private final java.util.function.Function<String, Color> colors;
+
+        BadgeRenderer(java.util.function.Function<String, Color> colors) {
+            this.colors = colors;
+            label.setOpaque(true);
+            label.setHorizontalAlignment(SwingConstants.CENTER);
+            label.setFont(new Font("SansSerif", Font.BOLD, 11));
+            label.setForeground(Color.WHITE);
+        }
+
+        public Component getTableCellRendererComponent(
+                JTable table, Object value, boolean isSelected,
+                boolean hasFocus, int row, int column) {
+            String v = value != null ? value.toString() : "";
+            label.setText(v);
+            label.setBackground(colors.apply(v));
+            return label;
         }
     }
 
     private void sendToRepeater(XssFuzzer.FuzzResult result) {
         try {
             if (api == null) return;
-            String url = buildVerifyUrl(
-                    result.getUrl(),
-                    result.getParameter(),
-                    result.getPayload());
-            HttpRequest request = HttpRequest.httpRequestFromUrl(url);
+            HttpRequest request;
+            if (result.getRequestResponse() != null
+                    && result.getRequestResponse().request() != null) {
+                // The exact request that produced the finding (keeps
+                // method, body, headers and cookies)
+                request = result.getRequestResponse().request();
+            } else {
+                request = HttpRequest.httpRequestFromUrl(buildVerifyUrl(
+                        result.getUrl(), result.getParameter(),
+                        result.getPayload()));
+            }
             api.repeater().sendToRepeater(request,
                     "XSS: " + result.getParameter()
                             + " [" + result.getSeverity() + "]");
@@ -683,6 +656,26 @@ public class SentinelPanel {
         field.setBorder(BorderFactory.createEmptyBorder(3, 6, 3, 6));
     }
 
+    private void resetPauseButton() {
+        if (paused && resumeCallback != null) resumeCallback.run();
+        paused = false;
+        pauseButton.setText("Pause");
+        pauseButton.setBackground(new Color(150, 100, 0));
+    }
+
+    /**
+     * Credentials currently typed into the Auth Scan fields (may be empty).
+     * Call on the Event Dispatch Thread.
+     */
+    public LoginCredentials getConfiguredCredentials() {
+        return new LoginCredentials(
+                loginUrlField.getText().trim(),
+                usernameField.getText().trim(),
+                new String(passwordField.getPassword()),
+                usernameParamField.getText().trim(),
+                passwordParamField.getText().trim());
+    }
+
     public void setCrawlCallback(
             BiConsumer<String, LoginCredentials> callback) {
         this.crawlCallback = callback;
@@ -757,9 +750,7 @@ public class SentinelPanel {
         resultData.clear();
         totalScanned = 0;
         totalVulnerable = 0;
-        paused = false;
-        pauseButton.setText("Pause");
-        pauseButton.setBackground(new Color(150, 100, 0));
+        resetPauseButton();
         updateStats();
         statusLabel.setText("Results cleared - Ready");
     }
