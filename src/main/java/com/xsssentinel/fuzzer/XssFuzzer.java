@@ -3,6 +3,7 @@ package com.xsssentinel.fuzzer;
 import com.xsssentinel.analyzer.XssAnalyzer;
 import com.xsssentinel.crawler.AppCrawler;
 import com.xsssentinel.payloads.PayloadManager;
+import burp.api.montoya.http.message.HttpRequestResponse;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,10 +23,22 @@ public class XssFuzzer {
         private final String severity;
         private final String remediation;
         private final String location;
+        private final String method;
+        private final HttpRequestResponse requestResponse;
 
         public FuzzResult(String url, String parameter, String payload,
                           String evidence, XssAnalyzer.VulnerabilityType type,
                           boolean vulnerable) {
+            this(url, parameter, payload, evidence, type, vulnerable,
+                    "GET", null);
+        }
+
+        public FuzzResult(String url, String parameter, String payload,
+                          String evidence, XssAnalyzer.VulnerabilityType type,
+                          boolean vulnerable, String method,
+                          HttpRequestResponse requestResponse) {
+            this.method = method;
+            this.requestResponse = requestResponse;
             this.url = url;
             this.parameter = parameter;
             this.payload = payload;
@@ -174,6 +187,9 @@ public class XssFuzzer {
         public String getSeverity() { return severity; }
         public String getRemediation() { return remediation; }
         public String getLocation() { return location; }
+        public String getMethod() { return method; }
+        /** The exact request/response that confirmed the finding (may be null). */
+        public HttpRequestResponse getRequestResponse() { return requestResponse; }
 
         public String toString() {
             return "[" + severity + "] " + location
@@ -184,8 +200,9 @@ public class XssFuzzer {
     }
 
     public interface FuzzCallback {
-        String sendPayload(String url, String parameter,
-                           String payload, String method);
+        HttpRequestResponse sendPayload(String url, String parameter,
+                                        String payload, String method)
+                throws InterruptedException;
     }
 
     public XssFuzzer() {
@@ -198,51 +215,60 @@ public class XssFuzzer {
         this.analyzer = new XssAnalyzer();
     }
 
+    public List<String> getPayloads() {
+        return payloadManager.getAllPayloads();
+    }
+
+    /**
+     * Fuzzes one input. Throws InterruptedException as soon as the scan is
+     * cancelled (extension unload) so callers can unwind cleanly.
+     */
     public List<FuzzResult> fuzz(AppCrawler.CrawledInput input,
-                                 FuzzCallback callback) {
+                                 FuzzCallback callback)
+            throws InterruptedException {
         List<FuzzResult> results = new ArrayList<>();
         List<String> payloads = payloadManager.getAllPayloads();
 
         for (String payload : payloads) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException();
+            }
+            HttpRequestResponse rr;
             try {
-                String response = callback.sendPayload(
+                rr = callback.sendPayload(
                         input.getUrl(),
                         input.getParameter(),
                         payload,
                         input.getMethod()
                 );
-
-                if (response == null || response.isEmpty()) continue;
-
-                XssAnalyzer.AnalysisResult result = analyzer.analyze(
-                        response, payload, input.getParameter()
-                );
-
-                if (result.isVulnerable()) {
-                    results.add(new FuzzResult(
-                            input.getUrl(),
-                            input.getParameter(),
-                            payload,
-                            result.getEvidence(),
-                            result.getType(),
-                            true
-                    ));
-                    break;
-                }
-
+            } catch (InterruptedException ie) {
+                throw ie;
             } catch (Exception e) {
-                System.err.println("Fuzz error: " + e.getMessage());
+                continue;
+            }
+
+            if (rr == null || rr.response() == null) continue;
+            String response = rr.response().bodyToString();
+            if (response == null || response.isEmpty()) continue;
+
+            XssAnalyzer.AnalysisResult result = analyzer.analyze(
+                    response, payload, input.getParameter()
+            );
+
+            if (result.isVulnerable()) {
+                results.add(new FuzzResult(
+                        input.getUrl(),
+                        input.getParameter(),
+                        payload,
+                        result.getEvidence(),
+                        result.getType(),
+                        true,
+                        input.getMethod(),
+                        rr
+                ));
+                break;
             }
         }
         return results;
-    }
-
-    public List<FuzzResult> fuzzAll(List<AppCrawler.CrawledInput> inputs,
-                                    FuzzCallback callback) {
-        List<FuzzResult> all = new ArrayList<>();
-        for (AppCrawler.CrawledInput input : inputs) {
-            all.addAll(fuzz(input, callback));
-        }
-        return all;
     }
 }
